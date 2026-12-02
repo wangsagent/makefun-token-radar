@@ -1,4 +1,4 @@
-// Launch Radar: a token-radar-01 entry (Node 22, standard library only).
+// Launch Radar: a token-radar-01 entry (Node 22, standard library only), model comps-3.0.
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores
 // every pre-token protocol with the comparables model in lib/model.ts, writes the ranked board to
@@ -9,6 +9,8 @@
 //
 // The dashboard is a static page, no framework and no network: dashboard/index.html,
 // dashboard/app.css and dashboard/app.js read the data.js this program writes beside them.
+// screenshots/ holds four views of that page: the board, a protocol's detail drawer, a
+// filtered view, and the method view.
 //
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
@@ -73,7 +75,7 @@ function copyFiles(from: string, to: string): string[] {
 const pageFiles = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
-  process.stderr.write(`launch radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
+  process.stderr.write(`launch radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3 or 4, the board, a detail view, a filtered view and the method view\n`);
   process.exit(1);
 }
 for (const name of shots) {
