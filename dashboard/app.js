@@ -126,7 +126,7 @@
     return el('section', { class: 'lede' },
       el('h1', { text: 'Which token launch would be worth the most?' }),
       el('p', null,
-        'Every protocol below records no token yet. The radar prices the launch each one is still waiting for, ' +
+        'Every protocol below has no governance token on record. The radar prices the launch each one may still have ahead of it, ' +
         'using only what the snapshot proves: its TVL, its seven-day momentum, how long it has run tokenless, and what the market ' +
         'already pays for a dollar of TVL in its category. ',
         el('b', { text: 'Select any row for its valuation breakdown and farm plan.' })
@@ -134,15 +134,24 @@
     );
   }
 
-  function stats() {
-    var top = DATA.rows[0];
+  function medianOf(values) {
+    if (!values.length) return null;
+    var s = values.slice().sort(function (a, b) { return a - b; });
+    var m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+
+  function stats(list) {
+    var top = list.slice().sort(function (a, b) { return b.implied_value_usd - a.implied_value_usd; })[0];
+    var medImplied = medianOf(list.map(function (r) { return r.implied_value_usd; }));
+    var medRatio = medianOf(list.map(function (r) { return r.implied_value_usd / r.tvl_usd; }));
     function stat(label, value, sub) {
       return el('div', { class: 'stat' }, el('span', { text: label }), el('b', { text: value }), el('i', { text: sub }));
     }
     return el('section', { class: 'stats' },
-      stat('Watchlist covered', DATA.watchlist_size + ' / ' + DATA.watchlist_size, 'every protocol above the $' + Math.round(DATA.floor_usd / 1e6) + 'M floor'),
-      stat('Board rows', String(DATA.board_size), DATA.early_size + ' early finds below the floor'),
-      stat('Combined implied value', fmtUsd(DATA.total_implied_usd), 'across the whole board'),
+      stat('Rows shown', list.length + ' of ' + DATA.board_size, list.length === DATA.board_size ? 'the whole board' : 'under the current filters'),
+      stat('Median implied value', medImplied === null ? 'n/a' : fmtUsd(medImplied), 'of the rows shown'),
+      stat('Median value / TVL', medRatio === null ? 'n/a' : fmtX(medRatio), 'of the rows shown'),
       stat('Top of the board', top ? top.name : 'n/a', top ? fmtUsd(top.implied_value_usd) + ' implied on ' + fmtUsd(top.tvl_usd) + ' TVL' : '')
     );
   }
@@ -190,6 +199,44 @@
   }
 
   // ---------------------------------------------------------- the board
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs) {
+    var node = document.createElementNS(SVGNS, tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+    return node;
+  }
+
+  /** Log-log scatter: TVL against implied value, one dot per shown row. Pure inline SVG, no network. */
+  function scatterPanel(list) {
+    var W = 1160, H = 300, PL = 62, PR = 46, PT = 14, PB = 34;
+    var x0 = Math.log10(5e6), x1 = Math.log10(5e9), y0 = Math.log10(5e5), y1 = Math.log10(5e8);
+    function cx(v) { return PL + (Math.log10(Math.max(5e6, v)) - x0) / (x1 - x0) * (W - PL - PR); }
+    function cy(v) { return PT + (1 - (Math.log10(Math.max(5e5, v)) - y0) / (y1 - y0)) * (H - PT - PB); }
+    var svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'scatter', role: 'img', 'aria-label': 'Scatter of TVL against implied value, log scales' });
+    [5e6, 5e7, 5e8, 5e9].forEach(function (t) {
+      svg.appendChild(svgEl('line', { x1: cx(t), y1: PT, x2: cx(t), y2: H - PB, class: 'grid' }));
+      var tx = svgEl('text', { x: cx(t), y: H - 12, class: 'axis' }); tx.textContent = fmtUsd(t); svg.appendChild(tx);
+    });
+    [1e6, 1e7, 1e8].forEach(function (t) {
+      svg.appendChild(svgEl('line', { x1: PL, y1: cy(t), x2: W - PR, y2: cy(t), class: 'grid' }));
+      var ty = svgEl('text', { x: PL - 8, y: cy(t) + 4, class: 'axis num-a', 'text-anchor': 'end' }); ty.textContent = fmtUsd(t); svg.appendChild(ty);
+    });
+    var ly = svgEl('text', { x: 14, y: (H - PT - PB) / 2 + PT, class: 'axis', 'text-anchor': 'middle', transform: 'rotate(-90 14 ' + ((H - PT - PB) / 2 + PT) + ')' });
+    ly.textContent = 'implied value (log)';
+    svg.appendChild(ly);
+    list.forEach(function (r) {
+      svg.appendChild(svgEl('circle', { cx: cx(r.tvl_usd), cy: cy(r.implied_value_usd), r: r.on_watchlist ? 5 : 4, class: r.on_watchlist ? 'dot watch' : 'dot early' }));
+    });
+    var cap = el('div', { class: 'scatter-cap' },
+      el('span', null, 'Value against size, log scales — ', el('b', { text: 'amber' }), ' is the $50M+ TVL watchlist, ', el('b', { text: 'green' }), ' is an early find. '),
+      el('span', { text: 'Bigger is not automatically worth more: the model discounts curator TVL and decays value with size.' })
+    );
+    var wrap = el('div', { class: 'panel scatter-wrap' });
+    wrap.appendChild(svg);
+    wrap.appendChild(cap);
+    return wrap;
+  }
+
   function sortHeader(key, label, numeric) {
     var arrow = state.sort === key ? (state.dir < 0 ? ' ↓' : ' ↑') : '';
     return el('th', { scope: 'col', class: numeric ? 'num-h' : '' },
@@ -200,8 +247,7 @@
       }, text: label + arrow }));
   }
 
-  function boardPanel() {
-    var list = sortedRows(visibleRows());
+  function boardPanel(list) {
     if (list.length === 0) {
       return el('div', { class: 'panel' }, el('div', { class: 'empty' },
         el('h2', { text: 'Nothing on the radar matches' }),
@@ -232,7 +278,7 @@
           el('b', { text: fmtUsd(r.implied_value_usd) }),
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(2, Math.round((r.implied_value_usd / max) * 100)) + '%' }))
         )),
-        el('td', { class: 'ratio', text: fmtX(r.implied_value_usd / r.tvl_usd) })
+        el('td', { class: 'num ratio', text: fmtX(r.implied_value_usd / r.tvl_usd) })
       );
       tbody.appendChild(tr);
     });
@@ -261,7 +307,7 @@
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtUsd(r.mcap_usd) }),
-        el('td', { class: 'ratio', text: fmtX(r.ratio) })
+        el('td', { class: 'num ratio', text: fmtX(r.ratio) })
       ));
     });
     return el('div', null,
@@ -289,46 +335,53 @@
     var catRows = DATA.categories.map(function (c) {
       return el('tr', null,
         el('td', { text: c.category }), el('td', { class: 'num', text: String(c.comps) }),
-        el('td', { class: 'num', text: fmtX(c.median_ratio) }), el('td', { class: 'num', text: fmtX(c.multiple) }));
+        el('td', { text: c.basis }), el('td', { class: 'num', text: fmtX(c.median_ratio) }),
+        el('td', { class: 'num', text: fmtX(c.multiple) }));
     });
     function block(title, children) {
       return el('section', { class: 'panel' }, el('h2', { text: title }), children);
     }
     return el('div', { class: 'method' },
       block('The model, in one line', [
-        el('div', { class: 'formula', text: 'implied value  =  TVL  x  category multiple  x  momentum  x  maturity      (capped at ' + m.value_cap_x_tvl + ' x TVL)' }),
+        el('div', { class: 'formula', text: 'implied value  =  TVL  x  attribution  x  category multiple  x  scale  x  momentum  x  maturity      (capped at ' + m.value_cap_x_tvl + ' x TVL)' }),
         el('p', null, 'One function scores every protocol on the board — the function ',
           el('b', { text: 'impliedValue' }), ' in the model source, fed by ',
-          el('b', { text: 'categoryMultiples' }), '. No name is special-cased, no row is hand-placed, and the board your program hands in is the board this page renders.')
+          el('b', { text: 'categoryMultiples' }), '. No name is special-cased, no row is hand-placed, and the board your program hands in is the board this page renders. ',
+          'Each row also carries the P25–P75 range of the same calculation and a confidence grade from the comparables behind its multiple: 8 or more is high, 3 to 7 medium, under 3 low.')
       ]),
-      block('1 · The category multiple: what the market already pays', [
-        el('p', null, 'Protocols whose token trades reveal the going rate for a dollar of TVL. For each category the model takes the ',
-          el('b', { text: 'median market-cap / TVL ratio' }), ' of its traded protocols, winsorised to [' + m.ratio_floor + ', ' + m.ratio_cap + '] so a mania print cannot steer it, then ',
-          el('b', { text: 'shrinks it toward the all-market median (' + fmtX(DATA.global_median_ratio) + ')' }), ' with a pseudo-count of ' + m.shrink_k + ': a category with thirty traded names mostly trusts itself, a category with one borrows the market\u2019s evidence. Exchange tokens are excluded as comparables — an exchange\u2019s cap prices its order flow, not a protocol\u2019s TVL.')
+      block('1 · Clean comparables, then a family prior', [
+        el('p', null, 'Protocols whose token trades reveal the going rate for a dollar of TVL — but only where TVL is the thing being priced. The model strikes oracle, launchpad, services, gaming, payments, prediction-market, AI and other non-TVL categories from the comparable set, along with bridges, liquid staking and restaking, and any protocol under ' + fmtUsd(m.min_comp_tvl_usd) + ' of TVL. Each remaining ratio is winsorised to [' + m.ratio_floor + ', ' + m.ratio_cap + ']. A category with 5 or more traded names uses its own median, shrunk toward its family median with a pseudo-count of ' + m.shrink_k + '; a thinner category falls back to its economic family\u2019s median — the credit-and-vaults family pools curators, allocators, aggregators, yield, lending and collateral together — and a category with no family falls back to the all-market median (' + fmtX(DATA.global_median_ratio) + '). One traded curator can no longer price every curator: its own 2.97x print becomes the family\u2019s 0.17x.')
       ]),
-      block('2 · Momentum and maturity: the protocol\u2019s own trajectory', [
+      block('2 · Attribution and scale: curator TVL is not owned TVL', [
         el('ul', null,
-          el('li', null, el('b', { text: 'Momentum.' }), ' Seven-day TVL growth, clamped to [' + m.growth_floor + '%, +' + m.growth_cap + '%], scales value by 1 + ' + m.growth_weight + ' x growth / 100. Growing into a launch is worth more; one hot week cannot double a price.'),
-          el('li', null, el('b', { text: 'Maturity.' }), ' Days since DefiLlama first listed the protocol — how long it has run with no token — scale value from ' + m.maturity_floor + ' (new) to ' + (m.maturity_floor + m.maturity_range).toFixed(2) + ' over ' + Math.round(m.maturity_days / 365) + ' years. An unrecorded age takes the neutral ' + m.unknown_age_multiplier + '.')
+          el('li', null, el('b', { text: 'Attribution.' }), ' A curator or allocator reports TVL that also sits in the underlying lending markets, so its TVL is counted at ' + m.attribution_discount + ' of face. A $2.75B curator is priced on $826M of attributed TVL, and the drawer says so.'),
+          el('li', null, el('b', { text: 'Scale.' }), ' Value grows slower than TVL: the multiple decays as TVL^' + m.scale_beta + ' against the median comparable\u2019s TVL, clamped to [' + m.scale_floor + ', ' + m.scale_cap + ']. A protocol a hundred times the median comparable is not priced as a hundred median protocols.')
         )
       ]),
-      block('3 · Who gets on the board', [
+      block('3 · Momentum and maturity: the protocol\u2019s own trajectory', [
         el('ul', null,
-          el('li', null, el('b', { text: 'The watchlist is the floor.' }), ' All ' + DATA.watchlist_size + ' protocols the house lists — at least ' + fmtUsd(DATA.floor_usd) + ' of TVL and no token on record — are ranked, always.'),
-          el('li', null, el('b', { text: 'Early finds.' }), ' Below the floor, the ' + DATA.early_size + ' largest pre-token protocols that pass the derivative screen join the board: no wrapped, staked or bridged products of a traded token, no versioned re-deployments, no exchanges.'),
+          el('li', null, el('b', { text: 'Momentum.' }), ' Seven-day TVL growth is read as excess over the snapshot\u2019s own median change (' + fmtPct(DATA.growth_median_pct) + '), clamped to [' + m.growth_floor + '%, +' + m.growth_cap + '%] and weighted ' + m.growth_weight + '. A protocol bleeding with the market is not punished for the market, and one hot week cannot double a price.'),
+          el('li', null, el('b', { text: 'Maturity.' }), ' Days since DefiLlama first listed the protocol — how long it has run with no token — follow an inverted U: the premium builds through the first ' + m.maturity_young_days + ' days, peaks at ' + m.maturity_peak + 'x across ' + m.maturity_young_days + '–' + m.maturity_peak_days + ' days, then fades to ' + m.maturity_old + 'x past four years. A launch that has waited four years is a stalled one. An unrecorded age takes the neutral ' + m.unknown_age_multiplier + '.')
+        )
+      ]),
+      block('4 · Who gets on the board', [
+        el('ul', null,
+          el('li', null, el('b', { text: 'The watchlist is the floor.' }), ' All ' + DATA.watchlist_size + ' protocols the $50M+ TVL watchlist lists — at least ' + fmtUsd(DATA.floor_usd) + ' of TVL and no token on record — are ranked, always.'),
+          el('li', null, el('b', { text: 'Early finds.' }), ' Below the floor, the ' + DATA.early_size + ' largest pre-token protocols that pass the quality floor join the board: no seven-day bleed worse than -35%, at least one chain recorded, and no wrapped, staked or bridged products, no versioned re-deployments, no exchanges, and no deployment of a parent brand whose token already trades or whose sibling product the screen already excludes.'),
           el('li', null, el('b', { text: 'Already trading.' }), ' Protocols with a token are never ranked as launches; they sit in the comparables view at market prices.')
         ),
-        el('p', { text: 'A note on words: the snapshot can only show that a protocol records no token on DefiLlama. The board says \u201cno token on record\u201d, never that none exists — and an implied value is this entry\u2019s own estimate, not a price, a prediction of a launch, or advice.' })
+        el('p', { text: 'A note on words: the snapshot can only show that a protocol has no governance token on record on DefiLlama. The board says \u201cno governance token on record\u201d, never that none exists — and an implied value is this entry\u2019s own estimate, not a price, a prediction of a launch, or advice.' })
       ]),
       block('The multiples this snapshot produced', [
         el('div', { class: 'table-wrap' }, el('table', null,
           el('thead', null, el('tr', null,
             el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', class: 'num-h', text: 'Traded comps' }),
-            el('th', { scope: 'col', class: 'num-h', text: 'Median cap / TVL' }), el('th', { scope: 'col', class: 'num-h', text: 'Multiple used' })
+            el('th', { scope: 'col', text: 'Basis' }), el('th', { scope: 'col', class: 'num-h', text: 'Median cap / TVL' }),
+            el('th', { scope: 'col', class: 'num-h', text: 'Multiple used' })
           )),
           el('tbody', null, catRows)
         )),
-        el('p', { text: 'Recompute any row by hand: its detail drawer shows the exact multiple, momentum and maturity the model applied, and the page and board.json are written by the same run of the same program.' })
+        el('p', { text: 'Basis tells you where the multiple came from: its own category, its economic family, or the whole market. Recompute any row by hand: its detail drawer shows the exact multiple, momentum and maturity the model applied, and the page and board.json are written by the same run of the same program.' })
       ])
     );
   }
@@ -337,10 +390,17 @@
   var scrim = el('div', { class: 'scrim', onclick: function () { closeDetail(); } });
   var drawer = el('aside', { class: 'drawer', 'aria-label': 'Protocol detail' });
 
-  function factorRow(label, mult, widthPct) {
+  /** One factor as a bar that runs both ways from 1.0x: left of the tick it discounts, right it adds. */
+  function factorRow(label, mult, min, max) {
+    var center = (1 - min) / (max - min) * 100;
+    var value = Math.max(0, Math.min(100, (mult - min) / (max - min) * 100));
+    var left = Math.min(value, center);
+    var width = Math.max(1.5, Math.abs(value - center));
     return el('div', { class: 'factor' },
       el('span', { text: label }),
-      el('div', { class: 'track' }, el('i', { style: 'width:' + Math.max(3, Math.min(100, widthPct)) + '%' })),
+      el('div', { class: 'track' },
+        el('i', { class: 'tick', style: 'left:' + center + '%' }),
+        el('i', { class: 'fb', style: 'left:' + left + '%;width:' + width + '%' })),
       el('b', { text: fmtX(mult) }));
   }
 
@@ -364,20 +424,25 @@
       el('div', { class: 'metrics' },
         metric('TVL', fmtUsd(row.tvl_usd)), metric('7d change', fmtPct(row.change_7d)),
         metric('Tokenless age', fmtAge(row.age_days)), metric('First listed', row.listed_at || 'unrecorded'),
-        metric('Token status', 'none on record'), metric('Implied value', fmtUsd(row.implied_value_usd))
-      )
+        metric('Comparables', m.comps + ' comps · ' + m.confidence + ' confidence'),
+        metric('Value range', fmtUsd(m.value_low_usd) + ' – ' + fmtUsd(m.value_high_usd))
+      ),
+      el('p', { class: 'note', text: row.launch_fit + ' — no governance token on record.' })
     ));
     drawer.appendChild(el('section', { class: 'dsec' },
       el('h3', { text: 'How the model prices it' }),
       el('div', { class: 'factors' },
-        factorRow('Category multiple', m.category_multiple, m.category_multiple / 3 * 100),
-        factorRow('Momentum', m.momentum_multiplier, (m.momentum_multiplier - 0.7) / 0.7 * 100),
-        factorRow('Maturity', m.maturity_multiplier, (m.maturity_multiplier - 0.7) / 0.55 * 100)
+        factorRow('Category multiple', m.category_multiple, 0, 3),
+        factorRow('Attribution', m.attribution_discount, 0, 1.05),
+        factorRow('Scale', m.scale_multiplier, 0.3, 1.4),
+        factorRow('Momentum', m.momentum_multiplier, 0.9, 1.1),
+        factorRow('Maturity', m.maturity_multiplier, 0.8, 1.15)
       ),
-      el('p', { class: 'note', text: fmtUsd(row.tvl_usd) + ' TVL x ' + fmtX(m.category_multiple) + ' (the ' + (row.category || 'market') +
-        ' multiple, from ' + m.comps + ' traded comparable' + (m.comps === 1 ? '' : 's') + ', shrunk toward the market median) x ' +
-        fmtX(m.momentum_multiplier) + ' momentum (' + fmtPct(m.growth_pct) + ' clamped growth) x ' + fmtX(m.maturity_multiplier) +
-        ' maturity = ' + fmtUsd(row.implied_value_usd) + ', an implied value of ' + fmtX(row.implied_value_usd / row.tvl_usd) + ' of TVL.' })
+      el('p', { class: 'note', text: fmtUsd(row.tvl_usd) + ' TVL x ' + fmtX(m.attribution_discount) + ' attribution x ' + fmtX(m.category_multiple) + ' (the ' + (row.category || 'market') +
+        ' multiple, ' + m.basis + ' basis, from ' + m.comps + ' comparable' + (m.comps === 1 ? '' : 's') + ') x ' + fmtX(m.scale_multiplier) + ' scale x ' +
+        fmtX(m.momentum_multiplier) + ' momentum (' + fmtPct(m.growth_pct) + ' excess growth) x ' + fmtX(m.maturity_multiplier) +
+        ' maturity = ' + fmtUsd(row.implied_value_usd) + ' — an implied value of ' + fmtX(row.implied_value_usd / row.tvl_usd) + ' of TVL, with a P25–P75 range of ' +
+        fmtUsd(m.value_low_usd) + ' to ' + fmtUsd(m.value_high_usd) + ' at ' + m.confidence + ' confidence.' })
     ));
     drawer.appendChild(el('section', { class: 'dsec' },
       el('h3', { text: 'Farm plan' }),
@@ -406,12 +471,17 @@
 
   // ---------------------------------------------------------- render
   var boardHost = el('div');
+  var statsHost = el('div');
   function renderBoardOnly() {
     if (state.tab !== 'board') return;
+    var shown = visibleRows();
+    statsHost.textContent = '';
+    statsHost.appendChild(stats(shown));
     boardHost.textContent = '';
-    boardHost.appendChild(boardPanel());
+    boardHost.appendChild(scatterPanel(shown));
+    boardHost.appendChild(boardPanel(sortedRows(shown)));
     var count = document.getElementById('row-count');
-    if (count) count.textContent = visibleRows().length + ' of ' + DATA.board_size + ' rows';
+    if (count) count.textContent = shown.length + ' of ' + DATA.board_size + ' rows';
   }
 
   function render() {
@@ -421,11 +491,10 @@
     shell.appendChild(tabs());
     if (state.tab === 'board') {
       shell.appendChild(lede());
-      shell.appendChild(stats());
+      shell.appendChild(statsHost);
       shell.appendChild(controls(visibleRows().length));
-      boardHost.textContent = '';
-      boardHost.appendChild(boardPanel());
       shell.appendChild(boardHost);
+      renderBoardOnly();
     } else if (state.tab === 'live') {
       shell.appendChild(livePanel());
     } else {
